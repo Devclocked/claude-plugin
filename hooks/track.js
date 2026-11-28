@@ -1094,6 +1094,23 @@ var require_runtime = __commonJS({
     var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Glob", "Grep"]);
     var NON_MODEL_SENTINELS = /* @__PURE__ */ new Set(["default", "auto", "inherit", ""]);
     var SUBAGENT_EVENTS = /* @__PURE__ */ new Set(["SubagentStart", "SubagentStop"]);
+    var SYNTHETIC_PROMPT_TAGS = /* @__PURE__ */ new Set([
+      "task-notification",
+      "system-reminder",
+      "command-name",
+      "local-command-caveat",
+      "local-command-stdout",
+      "bash-stdout"
+    ]);
+    function isSyntheticPrompt(prompt) {
+      if (typeof prompt !== "string") return false;
+      const tag = prompt.trim().match(/^<([a-z][a-z0-9_-]*)[\s>]/i);
+      return Boolean(tag && SYNTHETIC_PROMPT_TAGS.has(tag[1].toLowerCase()));
+    }
+    function isHumanPrompt(hookEvent, input) {
+      if (hookEvent !== "UserPromptSubmit") return false;
+      return input.devclocked_capture?.synthetic_prompt !== true;
+    }
     function normalizedToolName(input) {
       return runtime2.firstOpaqueId(input.tool_name, input.tool?.name) || null;
     }
@@ -1284,10 +1301,10 @@ var require_runtime = __commonJS({
         repository_full_name: gitContext.repoFullName || void 0,
         repos: gitContext.repoFullName ? { full_name: gitContext.repoFullName } : void 0,
         activity_context: {
-          // A submitted prompt is the one hook that proves a human is at the keyboard;
+          // A typed prompt is the one hook that proves a human is at the keyboard;
           // ingest counts it as human time only when this flag is set (DEV-1258).
           // Boolean only: prompt text never leaves the machine.
-          ...hookEvent === "UserPromptSubmit" ? { human_presence: true } : {},
+          ...isHumanPrompt(hookEvent, input) ? { human_presence: true } : {},
           ai_tool: {
             tool: "claude-code",
             activity_type: activity.activity_type,
@@ -1341,6 +1358,7 @@ var require_runtime = __commonJS({
       shellTitleFor,
       classifyActivity,
       inferModelProvider,
+      isSyntheticPrompt,
       normalizedToolName,
       rememberSessionModel,
       tickInstant,
@@ -1356,6 +1374,8 @@ var require_runtime = __commonJS({
 // packages/plugin-runtime/track.js
 var require_track = __commonJS({
   "packages/plugin-runtime/track.js"(exports2, module2) {
+    var fs = require("fs");
+    var path = require("path");
     async function readStdin() {
       let raw = "";
       for await (const chunk of process.stdin) {
@@ -1363,10 +1383,45 @@ var require_track = __commonJS({
       }
       return raw;
     }
+    function isGrokHook(parsed) {
+      if (!process.env.GROK_SESSION_ID && !process.env.GROK_HOOK_EVENT) return false;
+      if (!parsed || typeof parsed !== "object") return true;
+      return "hookEventName" in parsed || !parsed.hook_event_name;
+    }
+    function logGrokSkip(runtime2) {
+      const sessionId = process.env.GROK_SESSION_ID;
+      if (sessionId) {
+        try {
+          const markerPath = path.join(runtime2.STATE_DIR, "grok-skip-session");
+          let lastLogged = null;
+          try {
+            lastLogged = fs.readFileSync(markerPath, "utf-8");
+          } catch {
+          }
+          if (lastLogged === sessionId) return;
+          fs.mkdirSync(runtime2.STATE_DIR, { recursive: true, mode: 448 });
+          fs.writeFileSync(markerPath, sessionId);
+        } catch {
+        }
+      }
+      runtime2.appendLog("hook", "Skipped a hook run by Grok Build");
+    }
     async function runTrack2(runtime2, transformInput) {
+      let parsed = null;
+      let readError = null;
       try {
         const raw = await readStdin();
-        const parsed = raw.trim() ? JSON.parse(raw) : {};
+        parsed = raw.trim() ? JSON.parse(raw) : {};
+      } catch (error) {
+        readError = error;
+      }
+      if (isGrokHook(parsed)) {
+        logGrokSkip(runtime2);
+        process.stdout.write("{}");
+        process.exit(0);
+      }
+      try {
+        if (readError) throw readError;
         const input = transformInput ? transformInput(parsed) : parsed;
         if (!input?.hook_event_name) {
           process.stdout.write("{}");
@@ -1383,6 +1438,8 @@ var require_track = __commonJS({
       process.exit(0);
     }
     module2.exports = {
+      isGrokHook,
+      logGrokSkip,
       runTrack: runTrack2
     };
   }
@@ -1467,7 +1524,8 @@ runTrack(runtime, (input) => {
     devclocked_capture: {
       captured_at: (/* @__PURE__ */ new Date()).toISOString(),
       remote: process.env.CLAUDE_CODE_REMOTE === "true",
-      bridge_session_id: process.env.CLAUDE_CODE_BRIDGE_SESSION_ID || null
+      bridge_session_id: process.env.CLAUDE_CODE_BRIDGE_SESSION_ID || null,
+      synthetic_prompt: runtime.isSyntheticPrompt(input.prompt)
     }
   };
   spawnAgentRunSync(captured, {

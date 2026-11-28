@@ -1094,6 +1094,23 @@ var require_runtime = __commonJS({
     var READ_TOOLS = /* @__PURE__ */ new Set(["Read", "Glob", "Grep"]);
     var NON_MODEL_SENTINELS = /* @__PURE__ */ new Set(["default", "auto", "inherit", ""]);
     var SUBAGENT_EVENTS = /* @__PURE__ */ new Set(["SubagentStart", "SubagentStop"]);
+    var SYNTHETIC_PROMPT_TAGS = /* @__PURE__ */ new Set([
+      "task-notification",
+      "system-reminder",
+      "command-name",
+      "local-command-caveat",
+      "local-command-stdout",
+      "bash-stdout"
+    ]);
+    function isSyntheticPrompt(prompt) {
+      if (typeof prompt !== "string") return false;
+      const tag = prompt.trim().match(/^<([a-z][a-z0-9_-]*)[\s>]/i);
+      return Boolean(tag && SYNTHETIC_PROMPT_TAGS.has(tag[1].toLowerCase()));
+    }
+    function isHumanPrompt(hookEvent, input) {
+      if (hookEvent !== "UserPromptSubmit") return false;
+      return input.devclocked_capture?.synthetic_prompt !== true;
+    }
     function normalizedToolName(input) {
       return runtime2.firstOpaqueId(input.tool_name, input.tool?.name) || null;
     }
@@ -1284,10 +1301,10 @@ var require_runtime = __commonJS({
         repository_full_name: gitContext.repoFullName || void 0,
         repos: gitContext.repoFullName ? { full_name: gitContext.repoFullName } : void 0,
         activity_context: {
-          // A submitted prompt is the one hook that proves a human is at the keyboard;
+          // A typed prompt is the one hook that proves a human is at the keyboard;
           // ingest counts it as human time only when this flag is set (DEV-1258).
           // Boolean only: prompt text never leaves the machine.
-          ...hookEvent === "UserPromptSubmit" ? { human_presence: true } : {},
+          ...isHumanPrompt(hookEvent, input) ? { human_presence: true } : {},
           ai_tool: {
             tool: "claude-code",
             activity_type: activity.activity_type,
@@ -1341,6 +1358,7 @@ var require_runtime = __commonJS({
       shellTitleFor,
       classifyActivity,
       inferModelProvider,
+      isSyntheticPrompt,
       normalizedToolName,
       rememberSessionModel,
       tickInstant,

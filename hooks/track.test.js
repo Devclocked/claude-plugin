@@ -91,6 +91,27 @@ test('track.js captures CLAUDE_CODE_REMOTE + bridge session id from the hook env
   assert.equal(inputs[0].devclocked_capture.bridge_session_id, 'bridge-7');
 });
 
+test('track.js marks harness-injected prompts and still drops the prompt text', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  const prompts = {
+    typed: 'please refactor the parser',
+    task: '<task-notification>\n<task-id>b1</task-id>\n</task-notification>',
+    reminder: '<system-reminder>\nTodo list is empty\n</system-reminder>',
+  };
+  for (const [sessionId, prompt] of Object.entries(prompts)) {
+    const result = runTrack(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sessionId, prompt }), { home });
+    assert.equal(result.status, 0);
+  }
+
+  const bySession = Object.fromEntries(readQueuedInputs(home).map((input) => [input.session_id, input]));
+  assert.equal(bySession.typed.devclocked_capture.synthetic_prompt, false);
+  assert.equal(bySession.task.devclocked_capture.synthetic_prompt, true);
+  assert.equal(bySession.reminder.devclocked_capture.synthetic_prompt, true);
+  for (const input of Object.values(bySession)) {
+    assert.equal(Object.hasOwn(input, 'prompt'), false);
+  }
+});
+
 test('track.js falls back to the argv event name when stdin omits it', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
   const result = runTrack(JSON.stringify({ session_id: 's3' }), { home, argv: ['SessionStart'] });
@@ -113,4 +134,196 @@ test('track.js exits cleanly on empty and malformed stdin without enqueueing', (
   assert.equal(malformed.stdout, '{}');
 
   assert.equal(readQueuedInputs(home).length, 0);
+});
+
+// Grok Build's stdin as documented in its bundled 10-hooks.md: camelCase keys,
+// snake_case event value. The event name reaches track.js through argv.
+const GROK_PROMPT = JSON.stringify({
+  hookEventName: 'user_prompt_submit',
+  sessionId: 'grok-1',
+  cwd: '/tmp',
+  workspaceRoot: '/tmp',
+  prompt: 'hi',
+});
+
+// What Grok Build 1.0.13 actually sends, captured from a real run with ids and
+// paths scrubbed: the camelCase keys plus snake_case aliases.
+const GROK_TRANSCRIPT = '/tmp/grok/sessions/grok-1/updates.jsonl';
+const GROK_SESSION_START = JSON.stringify({
+  hookEventName: 'session_start',
+  sessionId: 'grok-1',
+  cwd: '/tmp/work',
+  workspaceRoot: '/tmp/work',
+  timestamp: '2026-01-01T00:00:00.000000+00:00',
+  permissionMode: 'default',
+  source: 'new',
+  hook_event_name: 'session_start',
+  session_id: 'grok-1',
+  permission_mode: 'default',
+});
+const GROK_USER_PROMPT = JSON.stringify({
+  hookEventName: 'user_prompt_submit',
+  sessionId: 'grok-1',
+  cwd: '/tmp/work',
+  workspaceRoot: '/tmp/work',
+  timestamp: '2026-01-01T00:00:01.000000+00:00',
+  transcriptPath: GROK_TRANSCRIPT,
+  promptId: 'prompt-1',
+  permissionMode: 'default',
+  prompt: 'say ok',
+  hook_event_name: 'user_prompt_submit',
+  session_id: 'grok-1',
+  transcript_path: GROK_TRANSCRIPT,
+  permission_mode: 'default',
+});
+const GROK_STOP = JSON.stringify({
+  hookEventName: 'stop',
+  sessionId: 'grok-1',
+  cwd: '/tmp/work',
+  workspaceRoot: '/tmp/work',
+  timestamp: '2026-01-01T00:00:02.000000+00:00',
+  transcriptPath: GROK_TRANSCRIPT,
+  promptId: 'prompt-1',
+  permissionMode: 'default',
+  reason: 'end_turn',
+  stopHookActive: false,
+  lastAssistantMessage: 'ok',
+  backgroundTasks: [],
+  sessionCrons: [],
+  hook_event_name: 'stop',
+  session_id: 'grok-1',
+  transcript_path: GROK_TRANSCRIPT,
+  permission_mode: 'default',
+});
+const GROK_SESSION = [
+  ['SessionStart', 'session_start', GROK_SESSION_START],
+  ['UserPromptSubmit', 'user_prompt_submit', GROK_USER_PROMPT],
+  ['Stop', 'stop', GROK_STOP],
+];
+
+function grokLogLines(home) {
+  const logDir = path.join(home, '.config', 'devclocked', 'claude-hook-logs');
+  let text = '';
+  try {
+    text = fs.readdirSync(logDir).map((name) => fs.readFileSync(path.join(logDir, name), 'utf-8')).join('');
+  } catch {
+    return [];
+  }
+  return text.split('\n').filter((line) => line.includes('Skipped a hook run by Grok Build'));
+}
+
+for (const grokVar of ['GROK_SESSION_ID', 'GROK_HOOK_EVENT']) {
+  test(`track.js enqueues nothing when Grok Build runs the hook (${grokVar})`, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+    const result = runTrack(GROK_STOP, { home, env: { [grokVar]: 'grok-value' }, argv: ['Stop'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+    assert.equal(readQueuedInputs(home).length, 0);
+    const lines = grokLogLines(home);
+    assert.equal(lines.length, 1);
+    assert.doesNotMatch(lines.join(''), /grok-1|grok-value/);
+  });
+
+  test(`track.js enqueues nothing for a camelCase-only Grok payload (${grokVar})`, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+    const result = runTrack(GROK_PROMPT, { home, env: { [grokVar]: 'grok-value' }, argv: ['UserPromptSubmit'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+    assert.equal(readQueuedInputs(home).length, 0);
+    assert.equal(grokLogLines(home).length, 1);
+  });
+
+  test(`track.js still tracks a real Claude Code hook that inherits ${grokVar}`, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+    const result = runTrack(
+      JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's-child', prompt: 'hi' }),
+      { home, env: { CLAUDECODE: '1', [grokVar]: 'abc' }, argv: ['UserPromptSubmit'] },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+    const inputs = readQueuedInputs(home);
+    assert.equal(inputs.length, 1);
+    assert.equal(inputs[0].session_id, 's-child');
+    assert.equal(grokLogLines(home).length, 0);
+  });
+}
+
+test('track.js enqueues nothing for a real Grok session and logs the skip once', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  for (const [argvEvent, grokEvent, stdin] of GROK_SESSION) {
+    const result = runTrack(stdin, {
+      home,
+      env: { GROK_SESSION_ID: 'grok-1', GROK_HOOK_EVENT: grokEvent },
+      argv: [argvEvent],
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+  }
+  assert.equal(readQueuedInputs(home).length, 0);
+  assert.equal(grokLogLines(home).length, 1);
+});
+
+test('track.js skips empty and malformed stdin when a Grok variable is set', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  for (const stdin of ['', 'not-json{']) {
+    const result = runTrack(stdin, { home, env: { GROK_HOOK_EVENT: 'stop' }, argv: ['Stop'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+  }
+  assert.equal(readQueuedInputs(home).length, 0);
+  assert.equal(grokLogLines(home).length, 2);
+});
+
+test('track.js treats an empty Grok variable as unset', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  const result = runTrack(GROK_PROMPT, { home, env: { GROK_SESSION_ID: '', GROK_HOOK_EVENT: '' }, argv: ['UserPromptSubmit'] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readQueuedInputs(home).length, 1);
+  assert.equal(grokLogLines(home).length, 0);
+});
+
+test('track.js handles a Grok-shaped payload with no Grok variable as before', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  const result = runTrack(GROK_PROMPT, { home, argv: ['UserPromptSubmit'] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '{}');
+  const inputs = readQueuedInputs(home);
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].hook_event_name, 'UserPromptSubmit');
+  assert.equal(grokLogLines(home).length, 0);
+});
+
+test('track.js logs a Grok skip once per Grok session', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  for (let i = 0; i < 3; i += 1) {
+    const result = runTrack(GROK_USER_PROMPT, { home, env: { GROK_SESSION_ID: 'grok-a' }, argv: ['UserPromptSubmit'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+  }
+  assert.equal(grokLogLines(home).length, 1);
+
+  const second = runTrack(GROK_USER_PROMPT, { home, env: { GROK_SESSION_ID: 'grok-b' }, argv: ['UserPromptSubmit'] });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(grokLogLines(home).length, 2);
+  assert.equal(readQueuedInputs(home).length, 0);
+});
+
+test('track.js returns {} and exits 0 for a Grok hook when HOME is read-only', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  fs.chmodSync(home, 0o500);
+  try {
+    const result = runTrack(GROK_STOP, { home, env: { GROK_SESSION_ID: 'grok-ro' }, argv: ['Stop'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '{}');
+    assert.equal(readQueuedInputs(home).length, 0);
+  } finally {
+    fs.chmodSync(home, 0o700);
+  }
+});
+
+test('track.js still enqueues when no Grok variable is set', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  const result = runTrack(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's-normal' }), { home });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readQueuedInputs(home).length, 1);
 });
