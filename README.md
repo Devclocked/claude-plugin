@@ -24,7 +24,7 @@ activity accordingly.
 
 ## Setup
 
-1. Install DevClocked auth with `npx devclocked setup` or `devclocked login`
+1. Install DevClocked auth with `npx -y @devclocked/cli@latest setup` or `devclocked login`
    (writes `~/.config/devclocked/cli.json`)
 2. Install the managed hooks into `~/.claude/settings.json`:
 
