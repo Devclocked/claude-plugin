@@ -327,3 +327,23 @@ test('track.js still enqueues when no Grok variable is set', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readQueuedInputs(home).length, 1);
 });
+
+test('track.js marks Demuxx agent-sent prompts and drops their text (DEV-1423)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devclocked-claude-track-test-'));
+  const prompts = {
+    tagged: '[demuxx:auto v1 kind=thread]\nsecret agent body',
+    mention: 'please look at [demuxx:auto v1 kind=thread] secret human body',
+  };
+  for (const [sessionId, prompt] of Object.entries(prompts)) {
+    const result = runTrack(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sessionId, prompt }), { home });
+    assert.equal(result.status, 0);
+  }
+
+  const queued = readQueuedInputs(home);
+  const bySession = Object.fromEntries(queued.map((input) => [input.session_id, input]));
+  assert.equal(bySession.tagged.devclocked_capture.synthetic_prompt, true);
+  assert.equal(bySession.mention.devclocked_capture.synthetic_prompt, false);
+  const raw = fs.readdirSync(queueDir(home)).map((name) => fs.readFileSync(path.join(queueDir(home), name), 'utf-8')).join('\n');
+  assert.equal(raw.includes('secret'), false);
+  assert.equal(raw.includes('demuxx'), false);
+});

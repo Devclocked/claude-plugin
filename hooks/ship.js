@@ -1235,8 +1235,10 @@ var require_runtime = __commonJS({
       "local-command-stdout",
       "bash-stdout"
     ]);
+    var AGENT_SENT_PROMPT = /^(?:Ultrathink:\s*)?\[demuxx:auto v1[ \]]/;
     function isSyntheticPrompt(prompt) {
       if (typeof prompt !== "string") return false;
+      if (AGENT_SENT_PROMPT.test(prompt)) return true;
       const tag = prompt.trim().match(/^<([a-z][a-z0-9_-]*)[\s>]/i);
       return Boolean(tag && SYNTHETIC_PROMPT_TAGS.has(tag[1].toLowerCase()));
     }

@@ -16,4 +16,4 @@ bytes — so only the tests that ship are wired up:
     test: node --test hooks/track.test.js install.test.js
     build: removed
 
-Built from plugin v1.1.10, plugin-runtime 5ec8af72efed.
+Built from plugin v1.1.11, plugin-runtime 5ec8af72efed.
