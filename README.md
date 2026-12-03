@@ -77,6 +77,12 @@ contents.
 The plugin also never sets a `run_id`, so its stream merges with the daemon's
 `claude-code:<sessionId>[:agentId]` stream instead of double-counting.
 
+A `UserPromptSubmit` tick carries `human_presence: true` unless the prompt is a
+Claude Code wrapper (such as `<task-notification>` or `<system-reminder>`) or
+its raw text starts with the Demuxx agent tag `[demuxx:auto v1`, optionally
+after `Ultrathink:`. The hook makes this check in process and queues only the
+boolean result, never the prompt text.
+
 ## Coverage model
 
 - Claude Code hooks are the live keep-alive source for Claude Code
